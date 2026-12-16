@@ -306,7 +306,9 @@ while preserving all of its configuration and the stored code bundle.
 
 Distinct from 'afy stop' (pause/resume), which keeps the app
 provisioned. Archiving releases the slot so you can create or restore
-another agent; the agent shows up as 'archived' in 'afy list'.
+another agent; the agent shows up as 'archiving' in 'afy list' while its app is
+torn down, then as 'archived'. Until then it refuses 'afy start', 'afy stop' and
+'afy deploy'.
 
 Reversible via 'afy restore <name>', which re-provisions it from the
 preserved bundle (subject to a plan-quota re-check).`,
@@ -642,8 +644,10 @@ func runAgentsArchive(cmd *cobra.Command, args []string) error {
 		return printRefusal("Failed to archive agent", err)
 	}
 
-	output.PrintSuccess("Agent '%s' archived. Its config is preserved; run 'afy restore %s' to redeploy it.", idOrName, idOrName)
-	return output.Result(map[string]interface{}{"agent": idOrName, "status": "archived"})
+	// The server answers 202 with the agent already `archiving`: the teardown runs after the answer, so
+	// "archived" would say something that is not yet true, and a `start` or `deploy` sent now is refused.
+	output.PrintSuccess("Agent '%s' is being archived. Its config is preserved; once 'afy list' shows it as 'archived', run 'afy restore %s' to redeploy it.", idOrName, idOrName)
+	return output.Result(map[string]interface{}{"agent": idOrName, "status": "archiving"})
 }
 
 func runAgentsRestore(cmd *cobra.Command, args []string) error {
@@ -2070,7 +2074,7 @@ func formatStatus(status string) string {
 	switch strings.ToLower(status) {
 	case "running", "active", "healthy":
 		return output.Green.Sprint(status)
-	case "pending", "deploying", "building":
+	case "pending", "deploying", "building", "archiving":
 		return output.Yellow.Sprint(status)
 	case "stopped", "inactive", "archived":
 		// Archived agents have no Fly app provisioned (slot freed) — render in

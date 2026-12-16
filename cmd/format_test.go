@@ -36,7 +36,7 @@ func TestFormatStatusArchived(t *testing.T) {
 	// (colors.go honors NO_COLOR; set it for the assertion.)
 	t.Setenv("NO_COLOR", "1")
 
-	for _, s := range []string{"archived", "ARCHIVED"} {
+	for _, s := range []string{"archived", "ARCHIVED", "archiving"} {
 		if got := formatStatus(s); got != s {
 			t.Errorf("formatStatus(%q) = %q, want the status string preserved", s, got)
 		}
