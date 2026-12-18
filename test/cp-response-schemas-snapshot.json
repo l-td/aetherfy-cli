@@ -3,8 +3,8 @@
   "generator": "scripts/cp-response-schemas-snapshot",
   "schemaVersion": 1,
   "source": {
-    "commit": "50d8f880666a883696e018b592583f37edddcf9b",
-    "branch": "integration-2026-11-17"
+    "commit": "ec6aaf0b5e2cf3fccebff222bdfaf52bf64a5f18",
+    "branch": "HEAD"
   },
   "operations": {
     "DELETE /api/v1/agents/{agent_id_or_name} 202": {
@@ -994,6 +994,7 @@
         "paused",
         "usage_paused",
         "suspended",
+        "archiving",
         "archived",
         "deleting",
         "deleted"
