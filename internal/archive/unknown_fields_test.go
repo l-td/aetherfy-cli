@@ -73,6 +73,7 @@ func TestAFileWithEveryFieldIsAccepted(t *testing.T) {
 		"workspace: ws\nspawn:\n  enabled: true\n  workers: [a]\n" +
 		"regions: [us-east-1]\nmemory_mb: 512\nidle_timeout_minutes: 10\n" +
 		"drain_timeout_minutes: 30\n" +
+		"startup_timeout_seconds: 60\n" +
 		"keep_alive: false\nentrypoint: main.py\nschedule:\n  cron: '0 3 * * *'\n  deadline_minutes: 30\n" +
 		"github_dependencies: ['o/r@v1']\n" +
 		"writable_paths: [/data]\n" +
