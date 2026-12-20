@@ -41,7 +41,10 @@ type AetherfyConfig struct {
 	// How long a replaced version of a service keeps running to let its open
 	// calls end (a service's only: the server refuses it on a task).
 	DrainTimeoutMinutes any `yaml:"drain_timeout_minutes,omitempty"`
-	GithubDependencies  any `yaml:"github_dependencies,omitempty"`
+	// How long a service's server has to start listening once launched (a service's only: the server
+	// refuses it on a task).
+	StartupTimeoutSeconds any `yaml:"startup_timeout_seconds,omitempty"`
+	GithubDependencies    any `yaml:"github_dependencies,omitempty"`
 	// The paths a runtime: dockerfile agent writes; the server validates them.
 	WritablePaths any          `yaml:"writable_paths,omitempty"`
 	Spawn         *SpawnConfig `yaml:"spawn,omitempty"`

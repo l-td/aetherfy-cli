@@ -240,3 +240,24 @@ func TestTheDrainTimeoutIsComparedAsItsDefault(t *testing.T) {
 		t.Errorf("a declared 120 against a running 30 = %+v, want Change 30→120", d)
 	}
 }
+
+// startup_timeout_seconds is a yaml-owned field whose default is 60: an omitted line is the default, so a service
+// running 60 shows no change, one running 300 shows the file would reset it, and a declared value that differs is a change.
+func TestTheStartupTimeoutIsComparedAsItsDefault(t *testing.T) {
+	base := "runtime: python3.11\ntype: service\n"
+
+	d := find(t, Diff(mustMap(t, base), mustMap(t, base+"startup_timeout_seconds: 60\n")), "startup_timeout_seconds")
+	if d.Kind != NoOp || !d.Defaulted {
+		t.Errorf("an omitted line against a running 60 = %+v, want NoOp (the default)", d)
+	}
+
+	d = find(t, Diff(mustMap(t, base), mustMap(t, base+"startup_timeout_seconds: 300\n")), "startup_timeout_seconds")
+	if d.Kind != Change || d.Declared != "60" || !d.Defaulted {
+		t.Errorf("an omitted line against a running 300 = %+v, want Change 300→60 (default)", d)
+	}
+
+	d = find(t, Diff(mustMap(t, base+"startup_timeout_seconds: 120\n"), mustMap(t, base+"startup_timeout_seconds: 60\n")), "startup_timeout_seconds")
+	if d.Kind != Change || d.Declared != "120" || d.Defaulted {
+		t.Errorf("a declared 120 against a running 60 = %+v, want Change 60→120", d)
+	}
+}
