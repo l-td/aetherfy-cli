@@ -371,11 +371,15 @@ func runAgentsStart(cmd *cobra.Command, args []string) error {
 // whole path -- the server's answer decoded, and that answer (not a constant)
 // deciding what is printed -- and not only the printer at the end of it.
 //
-// ONE REQUEST. A resume sent while the agent's previous stop is still finishing
-// is ACCEPTED by the control plane (202, `resume` pending): it keeps the request
-// and starts the agent itself once that stop completes, so killing this
-// command loses nothing and nothing is ever re-sent. With wait, the agent's
-// STATUS is followed until it runs -- the start is never asked for again.
+// ONE START, RE-SENT ONLY WHERE NOTHING RAN. A resume sent while the agent's
+// previous stop is still finishing is ACCEPTED by the control plane (202,
+// `resume` pending): it keeps the request and starts the agent itself once that
+// stop completes, so killing this command loses nothing. The client re-sends a
+// start only on the answers that say nothing was started (api.StartAgent: a
+// busy row, no database slot, 503 SERVICE_UNAVAILABLE after its Retry-After),
+// and a re-sent start that finds the agent running is the resume done. With
+// wait, the agent's STATUS is followed until it runs -- an accepted start is
+// never asked for again.
 func startAgent(client *api.Client, idOrName string, wait bool) error {
 	sp := output.NewSpinner(fmt.Sprintf("Starting agent '%s'...", idOrName))
 	sp.Start()
@@ -545,13 +549,13 @@ func waitForAcceptedStart(client *api.Client, name string, waitBoundSeconds int)
 			output.PrintError("Could not read agent '%s' while waiting for it to start: %v", name, err)
 			return shown(err)
 		}
-		if agent.Status == "running" {
+		if agent.Status == api.AgentStatusRunning {
 			sp.Stop()
 			output.PrintSuccess("Agent '%s' resumed.", name)
 			// ONCE, AT THE END: whether the start recreated a machine is
 			// known only once it is carried out, and the agent read keeps it.
 			printColdStart(agent.MachinesRecreated)
-			return output.Result(map[string]interface{}{"agent": name, "status": "running"})
+			return output.Result(map[string]interface{}{"agent": name, "status": api.AgentStatusRunning})
 		}
 		if !agent.Resume.UnderWay() {
 			sp.Stop()

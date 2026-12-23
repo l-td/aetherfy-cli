@@ -37,13 +37,12 @@ const (
 
 	// The device sign-in's server codes. The control plane's registry holds the
 	// spellings; test/cp_error_codes_test.go holds this file to them.
-	codeDeviceExpired      = "DEVICE_CODE_EXPIRED"
-	codeDeviceDenied       = "DEVICE_ACCESS_DENIED"
-	codeDeviceUsed         = "DEVICE_CODE_ALREADY_USED"
-	codeDeviceNotFound     = "DEVICE_CODE_NOT_FOUND"
-	codeDeviceTooFast      = "DEVICE_POLLING_TOO_FAST"
-	codeAPIKeyLimit        = "API_KEY_LIMIT_REACHED"
-	codeServiceUnavailable = "SERVICE_UNAVAILABLE"
+	codeDeviceExpired  = "DEVICE_CODE_EXPIRED"
+	codeDeviceDenied   = "DEVICE_ACCESS_DENIED"
+	codeDeviceUsed     = "DEVICE_CODE_ALREADY_USED"
+	codeDeviceNotFound = "DEVICE_CODE_NOT_FOUND"
+	codeDeviceTooFast  = "DEVICE_POLLING_TOO_FAST"
+	codeAPIKeyLimit    = "API_KEY_LIMIT_REACHED"
 
 	apiKeysPage = "https://app.aetherfy.com/dashboard/settings/api-keys"
 )
@@ -175,7 +174,7 @@ func runDeviceFlow(ctx context.Context, client *api.Client, opts deviceOptions) 
 			if apiErr.RetryAfter > 0 {
 				wait = apiErr.RetryAfter
 			}
-		case apiErr.Code == codeServiceUnavailable:
+		case apiErr.Code == api.CodeServiceUnavailable:
 			unavailable++
 			if unavailable > deviceMaxUnavailable {
 				return nil, deviceFailure(err, opts, "The sign-in could not be completed")

@@ -97,19 +97,48 @@ func (c *Client) DeleteAgent(idOrName string) error {
 	return c.Delete("/agents/" + idOrName)
 }
 
-// Bounded retry for the agent lifecycle verbs on the control-plane's two
-// explicit "this row is busy right now, the request never ran" answers.
-// Delays double from 2s (2+4+8+16 = 30s across 5 attempts), matching the
-// envelope the server's own messages suggest ("Retry in a few seconds").
-const lifecycleRetryAttempts = 5
+// The control-plane codes the lifecycle retry reads. The control plane's
+// registry holds the spellings; test/cp_error_codes_test.go holds this file to
+// them.
+const (
+	codeOperationInProgress = "AGENT_OPERATION_IN_PROGRESS"
+	codeResourceBusy        = "RESOURCE_BUSY"
+	codeAgentNotPaused      = "AGENT_NOT_PAUSED"
+	// CodeServiceUnavailable: the control plane could not do the request now,
+	// and its Retry-After says when to ask again. Exported because the device
+	// sign-in reads it too.
+	CodeServiceUnavailable = "SERVICE_UNAVAILABLE"
+)
 
-// var, not const, purely so tests can shrink the backoff. Read inside the retry
-// loop (not captured at init), so an override takes effect at call time.
-var lifecycleRetryBaseWait = 2 * time.Second
+// AgentStatusRunning is the control plane's AgentStatusEnum.RUNNING, the
+// status a completed resume leaves.
+const AgentStatusRunning = "running"
+
+// Bounded retry for the agent lifecycle verbs on the control-plane's explicit
+// "nothing ran, ask again" answers. Delays double from 2s (2+4+8+16 = 30s
+// across 5 attempts), matching the envelope the server's own messages suggest
+// ("Retry in a few seconds"), unless the answer's Retry-After governs (the
+// start-only codes below).
+const (
+	lifecycleRetryAttempts = 5
+	lifecycleRetryBaseWait = 2 * time.Second
+)
+
+// lifecycleSleep is the retry's wait. A var only so a test can record the waits
+// it is asked for instead of sleeping them.
+var lifecycleSleep = time.Sleep
+
+// lifecycleCodes is a set of control-plane codes per HTTP status.
+type lifecycleCodes map[int]map[string]bool
+
+func (s lifecycleCodes) has(e *APIError) bool {
+	return s[e.StatusCode][e.Code]
+}
 
 // contendedLifecycleCodes are the control-plane responses that mean a worker
-// held the agent row and OUR REQUEST NEVER EXECUTED — so re-sending cannot
-// double-apply anything.
+// held the agent row or no database slot was free, and OUR REQUEST NEVER
+// EXECUTED — so re-sending cannot double-apply anything. Every lifecycle verb
+// retries them.
 //
 //	409 AGENT_OPERATION_IN_PROGRESS — the lifecycle handler's bounded 3s
 //	    agent-row wait expired (api/routes/agents.py _lock_agent_row_or_409).
@@ -117,55 +146,83 @@ var lifecycleRetryBaseWait = 2 * time.Second
 //	    within the slot wait, so nothing ran (shared/error_codes.py, REVIEW_FAQ
 //	    §97). The control plane answers it for that refusal and nothing else.
 //
-// Deliberately NOT retried: every other 409 (AGENT_ALREADY_PAUSED,
+// Deliberately NOT retried here: every other 409 (AGENT_ALREADY_PAUSED,
 // AGENT_NOT_PAUSED, AGENT_ALREADY_ARCHIVED, AGENT_HAS_PENDING_DEPLOYMENTS) is a
 // contract answer about state, and any other 5xx may have half-applied,
-// 503 REQUEST_TIMED_OUT included: a lock or statement timeout partway through
-// the request, after earlier work committed.
-var contendedLifecycleCodes = map[int]string{
-	409: "AGENT_OPERATION_IN_PROGRESS",
-	503: "RESOURCE_BUSY",
+// 503 REQUEST_TIMED_OUT and SERVICE_UNAVAILABLE included: they can come
+// partway through the request, after earlier work committed. The one
+// exception is the start's (startOnlyRetryCodes).
+var contendedLifecycleCodes = lifecycleCodes{
+	409: {codeOperationInProgress: true},
+	503: {codeResourceBusy: true},
+}
+
+// startOnlyRetryCodes are retried by the resume alone, waiting the answer's
+// Retry-After.
+//
+//	503 SERVICE_UNAVAILABLE — the resume could not be made to take effect at
+//	    the agent's address, so nothing was started and the agent is still
+//	    paused; or the control plane could not reach its database.
+//
+// A start may be re-sent even after a SERVICE_UNAVAILABLE that came partway,
+// because a start cannot apply twice: a re-sent start meets an agent that is
+// either still paused (it starts it), claimed by the first (409
+// AGENT_OPERATION_IN_PROGRESS, retried), or running (409 AGENT_NOT_PAUSED,
+// read as the resume done: resumeCompleted). Stop, archive and restore have no
+// such answer, so they keep failing fast on it.
+var startOnlyRetryCodes = lifecycleCodes{
+	503: {CodeServiceUnavailable: true},
+}
+
+// lifecycleRetry is what one verb adds to the retry every verb has.
+type lifecycleRetry struct {
+	// also are the codes this verb retries besides contendedLifecycleCodes,
+	// each waiting the answer's Retry-After (the doubling wait when it has none).
+	also lifecycleCodes
+	// doneOnRetry reports, for an answer to a RE-SENT request, that the
+	// request's effect is already in place: the call then succeeds. Never
+	// consulted on the first attempt, where the same answer is a refusal.
+	doneOnRetry func(*APIError) bool
 }
 
 // postLifecycle issues an agent-lifecycle POST (stop/start/archive/restore)
-// with a bounded retry on server-declared contention.
+// with a bounded retry on server-declared "nothing ran" answers.
 //
-// Retrying is safe precisely BECAUSE it is keyed on those two codes: both are
-// raised before the handler does any work (a bounded agent-row wait, the
-// first unit's slot wait), so they mean "not started", never "half-done". A verb that already took effect
-// answers with a different code entirely, so a completed operation is never
-// re-sent. Everything else fails fast on the first attempt.
+// Retrying is safe precisely BECAUSE it is keyed on codes: the contended ones
+// are raised before the handler does any work (a bounded agent-row wait, the
+// first unit's slot wait), so they mean "not started", never "half-done", and
+// a verb's own codes (retry.also) are added only where a re-sent request
+// cannot apply twice. Everything else fails fast on the first attempt.
 //
 // This is the deliberate, response-code-aware retry that the transport-level
 // policy in client.go points at: a mutating verb earns a retry at its own call
 // site, where idempotency is known — not blindly, in the HTTP layer.
-func (c *Client) postLifecycle(path string, result interface{}) error {
-	var err error
+func (c *Client) postLifecycle(path string, result interface{}, retry lifecycleRetry) error {
 	for attempt := 1; ; attempt++ {
-		err = c.Post(path, nil, result)
-		if !isContendedLifecycle(err) || attempt == lifecycleRetryAttempts {
+		err := c.Post(path, nil, result)
+		apiErr, ok := err.(*APIError)
+		if !ok {
+			return err // nil, or no answer from the server
+		}
+		if attempt > 1 && retry.doneOnRetry != nil && retry.doneOnRetry(apiErr) {
+			return nil
+		}
+		own := retry.also.has(apiErr)
+		if !(own || contendedLifecycleCodes.has(apiErr)) || attempt == lifecycleRetryAttempts {
 			return err
 		}
-		time.Sleep(lifecycleRetryBaseWait << (attempt - 1))
+		wait := lifecycleRetryBaseWait << (attempt - 1)
+		if own && apiErr.RetryAfter > 0 {
+			wait = apiErr.RetryAfter
+		}
+		lifecycleSleep(wait)
 	}
-}
-
-// isContendedLifecycle reports whether err is one of the control-plane's
-// retryable row-contention answers. Matched on the stable code, not the
-// message — a 409/503 carrying any other code must still fail fast.
-func isContendedLifecycle(err error) bool {
-	apiErr, ok := err.(*APIError)
-	if !ok {
-		return false
-	}
-	want, ok := contendedLifecycleCodes[apiErr.StatusCode]
-	return ok && apiErr.Code == want
 }
 
 // StopAgent pauses an agent (user-invoked). The server flips Fly's auto-start
 // off and stops every machine. Reversible via StartAgent.
 func (c *Client) StopAgent(idOrName string) error {
-	return c.postLifecycle(fmt.Sprintf("/agents/%s/stop", idOrName), nil)
+	return c.postLifecycle(fmt.Sprintf("/agents/%s/stop", idOrName), nil, lifecycleRetry{})
 }
 
 // StartAgentResult is the control plane's answer to a resume.
@@ -196,26 +253,49 @@ type StartAgentResult struct {
 // plane cannot carry out in the request -- a stop still finishing, a full
 // host -- is ACCEPTED (Resume), and `afy start --wait` follows the agent's
 // status, so the client's own timeout applies.
+//
+// A start answered 503 SERVICE_UNAVAILABLE is sent again (startOnlyRetryCodes).
+// When a re-sent start finds the agent running, the resume is done: the result
+// then says running, with no readiness, because no answer said what the
+// agent's code was doing.
 func (c *Client) StartAgent(idOrName string) (*StartAgentResult, error) {
 	var result StartAgentResult
-	if err := c.postLifecycle(fmt.Sprintf("/agents/%s/start", idOrName), &result); err != nil {
+	retry := lifecycleRetry{
+		also: startOnlyRetryCodes,
+		doneOnRetry: func(e *APIError) bool {
+			if !resumeCompleted(e) {
+				return false
+			}
+			result = StartAgentResult{Status: AgentStatusRunning}
+			return true
+		},
+	}
+	if err := c.postLifecycle(fmt.Sprintf("/agents/%s/start", idOrName), &result, retry); err != nil {
 		return nil, err
 	}
 	return &result, nil
+}
+
+// resumeCompleted reports whether a start's refusal says the agent is running:
+// 409 AGENT_NOT_PAUSED with current_state running. The same code answers an
+// archiving, archived or usage-paused agent, with that current_state, and
+// those are refusals whatever the attempt.
+func resumeCompleted(e *APIError) bool {
+	return e.StatusCode == 409 && e.Code == codeAgentNotPaused && e.CurrentState == AgentStatusRunning
 }
 
 // ArchiveAgent archives an agent: the server destroys its Fly app (freeing the
 // plan quota slot) while preserving all config and the S3 code bundle.
 // Reversible via RestoreAgent. Returns 202 on success.
 func (c *Client) ArchiveAgent(idOrName string) error {
-	return c.postLifecycle(fmt.Sprintf("/agents/%s/archive", idOrName), nil)
+	return c.postLifecycle(fmt.Sprintf("/agents/%s/archive", idOrName), nil, lifecycleRetry{})
 }
 
 // RestoreAgent re-provisions an archived agent from its preserved code bundle.
 // Quota is re-checked server-side (may 403 PLAN_LIMIT_EXCEEDED). Returns 202 on
 // success; the deploy then runs asynchronously.
 func (c *Client) RestoreAgent(idOrName string) error {
-	return c.postLifecycle(fmt.Sprintf("/agents/%s/restore", idOrName), nil)
+	return c.postLifecycle(fmt.Sprintf("/agents/%s/restore", idOrName), nil, lifecycleRetry{})
 }
 
 // GetAgentStatus returns detailed status for an agent

@@ -30,13 +30,16 @@ func codeServer(t *testing.T, failures int32, status int, code string) (*httptes
 	return srv, &hits
 }
 
-// Shrink the 2s/4s/8s/16s backoff so the suite stays fast. The policy under
-// test is WHICH responses retry, not the exact sleep.
-func withFastBackoff(t *testing.T) {
+// withFastBackoff records the waits the retry asks for instead of sleeping
+// them, so the suite stays fast and a test can assert WHICH wait was asked for
+// (an event), never how long anything took.
+func withFastBackoff(t *testing.T) *[]time.Duration {
 	t.Helper()
-	orig := lifecycleRetryBaseWait
-	lifecycleRetryBaseWait = time.Millisecond
-	t.Cleanup(func() { lifecycleRetryBaseWait = orig })
+	var waits []time.Duration
+	orig := lifecycleSleep
+	lifecycleSleep = func(d time.Duration) { waits = append(waits, d) }
+	t.Cleanup(func() { lifecycleSleep = orig })
+	return &waits
 }
 
 func TestLifecycleRetriesContendedCodes(t *testing.T) {
@@ -140,6 +143,219 @@ func TestEveryLifecycleVerbRetries(t *testing.T) {
 			}
 			if got := atomic.LoadInt32(hits); got != 2 {
 				t.Errorf("%s: server saw %d request(s); want 2", name, got)
+			}
+		})
+	}
+}
+
+// answer is one scripted reply of scriptServer.
+type answer struct {
+	status     int
+	body       string
+	retryAfter string // the Retry-After header, "" for none
+}
+
+// unavailable is the resume's "nothing was started" answer.
+func unavailable(retryAfter string) answer {
+	return answer{http.StatusServiceUnavailable,
+		`{"detail":{"code":"SERVICE_UNAVAILABLE","message":"Could not resume agent 'a' now: nothing was started and it is still paused."}}`,
+		retryAfter}
+}
+
+// notPaused is /start's refusal for an agent in state `state`.
+func notPaused(state string) answer {
+	return answer{http.StatusConflict,
+		fmt.Sprintf(`{"detail":{"code":"AGENT_NOT_PAUSED","message":"not paused","agent":"a","current_state":%q}}`, state),
+		""}
+}
+
+var resumed = answer{http.StatusOK, `{"status":"running","agent_id":"00000000-0000-0000-0000-000000000001","readiness":"serving"}`, ""}
+
+// scriptServer answers request n with script[n], and every request past the
+// script with its last answer. Counts every request.
+func scriptServer(t *testing.T, script ...answer) (*httptest.Server, *int32) {
+	t.Helper()
+	var hits int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := int(atomic.AddInt32(&hits, 1)) - 1
+		if n >= len(script) {
+			n = len(script) - 1
+		}
+		a := script[n]
+		w.Header().Set("Content-Type", "application/json")
+		if a.retryAfter != "" {
+			w.Header().Set("Retry-After", a.retryAfter)
+		}
+		w.WriteHeader(a.status)
+		fmt.Fprint(w, a.body)
+	}))
+	t.Cleanup(srv.Close)
+	return srv, &hits
+}
+
+func codeOf(err error) string {
+	if apiErr, ok := err.(*APIError); ok {
+		return apiErr.Code
+	}
+	return ""
+}
+
+// The resume's 503 SERVICE_UNAVAILABLE says nothing was started: the start is
+// sent again after the wait the answer's Retry-After asks for.
+func TestStartRetriesServiceUnavailableAfterItsRetryAfter(t *testing.T) {
+	waits := withFastBackoff(t)
+	srv, hits := scriptServer(t, unavailable("5"), unavailable("5"), resumed)
+
+	result, err := NewClientWithURL(srv.URL, "afy_test_key").StartAgent("a")
+	if err != nil {
+		t.Fatalf("start should have succeeded after two refusals that started nothing: %v", err)
+	}
+	if got := atomic.LoadInt32(hits); got != 3 {
+		t.Errorf("server saw %d request(s); want 3 (2 unavailable + 1 resumed)", got)
+	}
+	if want := []time.Duration{5 * time.Second, 5 * time.Second}; fmt.Sprint(*waits) != fmt.Sprint(want) {
+		t.Errorf("waits asked for = %v; want %v, the answers' Retry-After", *waits, want)
+	}
+	if result.Status != AgentStatusRunning || result.Readiness == nil || *result.Readiness != "serving" {
+		t.Errorf("result = %+v; want the final answer's (running, serving)", result)
+	}
+}
+
+// Without a Retry-After the retry takes the doubling wait.
+func TestStartServiceUnavailableWithoutRetryAfterTakesTheDoublingWait(t *testing.T) {
+	waits := withFastBackoff(t)
+	srv, _ := scriptServer(t, unavailable(""), unavailable(""), resumed)
+
+	if _, err := NewClientWithURL(srv.URL, "afy_test_key").StartAgent("a"); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	if want := []time.Duration{lifecycleRetryBaseWait, 2 * lifecycleRetryBaseWait}; fmt.Sprint(*waits) != fmt.Sprint(want) {
+		t.Errorf("waits asked for = %v; want %v", *waits, want)
+	}
+}
+
+// The contended codes keep the doubling wait even when the answer carries a
+// Retry-After: only the start's own codes are timed by the header.
+func TestContendedCodesKeepTheDoublingWait(t *testing.T) {
+	waits := withFastBackoff(t)
+	busy := answer{http.StatusServiceUnavailable, `{"detail":{"code":"RESOURCE_BUSY","message":"busy"}}`, "5"}
+	srv, _ := scriptServer(t, busy, busy, resumed)
+
+	if _, err := NewClientWithURL(srv.URL, "afy_test_key").StartAgent("a"); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	if want := []time.Duration{lifecycleRetryBaseWait, 2 * lifecycleRetryBaseWait}; fmt.Sprint(*waits) != fmt.Sprint(want) {
+		t.Errorf("waits asked for = %v; want %v", *waits, want)
+	}
+}
+
+func TestStartRetryOfServiceUnavailableIsBounded(t *testing.T) {
+	withFastBackoff(t)
+	srv, hits := scriptServer(t, unavailable("5"))
+
+	_, err := NewClientWithURL(srv.URL, "afy_test_key").StartAgent("a")
+	if codeOf(err) != CodeServiceUnavailable {
+		t.Fatalf("err = %v; want the SERVICE_UNAVAILABLE refusal once attempts are exhausted", err)
+	}
+	if got := atomic.LoadInt32(hits); got != int32(lifecycleRetryAttempts) {
+		t.Errorf("server saw %d request(s); want exactly %d", got, lifecycleRetryAttempts)
+	}
+}
+
+// Stop, archive and restore keep failing fast on SERVICE_UNAVAILABLE: there it
+// can come partway through, and a re-sent request has no answer that says it
+// already took effect.
+func TestOtherVerbsFailFastOnServiceUnavailable(t *testing.T) {
+	verbs := map[string]func(*Client) error{
+		"stop":    func(c *Client) error { return c.StopAgent("a") },
+		"archive": func(c *Client) error { return c.ArchiveAgent("a") },
+		"restore": func(c *Client) error { return c.RestoreAgent("a") },
+	}
+	for name, call := range verbs {
+		t.Run(name, func(t *testing.T) {
+			withFastBackoff(t)
+			srv, hits := scriptServer(t, unavailable("5"))
+			if err := call(NewClientWithURL(srv.URL, "afy_test_key")); codeOf(err) != CodeServiceUnavailable {
+				t.Fatalf("err = %v; want SERVICE_UNAVAILABLE", err)
+			}
+			if got := atomic.LoadInt32(hits); got != 1 {
+				t.Errorf("%s: server saw %d request(s); want exactly 1", name, got)
+			}
+		})
+	}
+}
+
+// The start retries SERVICE_UNAVAILABLE and nothing else beyond the contended
+// codes: any other server answer may have half-applied.
+func TestStartFailsFastOnOtherServerAnswers(t *testing.T) {
+	for _, a := range []answer{
+		{http.StatusServiceUnavailable, `{"detail":{"code":"AGENT_RESUME_FAILED","message":"x"}}`, "5"},
+		{http.StatusServiceUnavailable, `{"detail":{"code":"REQUEST_TIMED_OUT","message":"x"}}`, "5"},
+		{http.StatusInternalServerError, `{"detail":{"code":"INTERNAL_ERROR","message":"x"}}`, ""},
+		// SERVICE_UNAVAILABLE under another status is not the resume's answer.
+		{http.StatusBadGateway, `{"detail":{"code":"SERVICE_UNAVAILABLE","message":"x"}}`, "5"},
+	} {
+		t.Run(a.body, func(t *testing.T) {
+			withFastBackoff(t)
+			srv, hits := scriptServer(t, a)
+			if _, err := NewClientWithURL(srv.URL, "afy_test_key").StartAgent("a"); err == nil {
+				t.Fatal("expected an error")
+			}
+			if got := atomic.LoadInt32(hits); got != 1 {
+				t.Errorf("server saw %d request(s); want exactly 1", got)
+			}
+		})
+	}
+}
+
+// A re-sent start that finds the agent running is the resume done.
+func TestAReSentStartThatFindsTheAgentRunningSucceeds(t *testing.T) {
+	withFastBackoff(t)
+	srv, hits := scriptServer(t, unavailable("5"), notPaused(AgentStatusRunning))
+
+	result, err := NewClientWithURL(srv.URL, "afy_test_key").StartAgent("a")
+	if err != nil {
+		t.Fatalf("a re-sent start answered AGENT_NOT_PAUSED (running) is the resume done, got %v", err)
+	}
+	if got := atomic.LoadInt32(hits); got != 2 {
+		t.Errorf("server saw %d request(s); want 2", got)
+	}
+	if result.Status != AgentStatusRunning || result.Readiness != nil || result.Resume != nil {
+		t.Errorf("result = %+v; want status running and nothing else claimed", result)
+	}
+}
+
+// On the first attempt AGENT_NOT_PAUSED is the refusal it says: the agent was
+// not paused when this command asked.
+func TestAgentNotPausedOnTheFirstStartIsARefusal(t *testing.T) {
+	withFastBackoff(t)
+	srv, hits := scriptServer(t, notPaused(AgentStatusRunning))
+
+	if _, err := NewClientWithURL(srv.URL, "afy_test_key").StartAgent("a"); codeOf(err) != codeAgentNotPaused {
+		t.Fatalf("err = %v; want the AGENT_NOT_PAUSED refusal", err)
+	}
+	if got := atomic.LoadInt32(hits); got != 1 {
+		t.Errorf("server saw %d request(s); want exactly 1", got)
+	}
+}
+
+// The same code answers an agent an archive or a usage pause holds. A re-sent
+// start that meets one is refused, never read as resumed.
+func TestAReSentStartRefusedForAnotherStateIsARefusal(t *testing.T) {
+	for _, state := range []string{"archiving", "archived", "usage_paused"} {
+		t.Run(state, func(t *testing.T) {
+			withFastBackoff(t)
+			srv, hits := scriptServer(t, unavailable("5"), notPaused(state))
+
+			_, err := NewClientWithURL(srv.URL, "afy_test_key").StartAgent("a")
+			if codeOf(err) != codeAgentNotPaused {
+				t.Fatalf("err = %v; want the AGENT_NOT_PAUSED refusal (current_state %s)", err, state)
+			}
+			if apiErr := err.(*APIError); apiErr.CurrentState != state {
+				t.Errorf("CurrentState = %q; want %q", apiErr.CurrentState, state)
+			}
+			if got := atomic.LoadInt32(hits); got != 2 {
+				t.Errorf("server saw %d request(s); want 2", got)
 			}
 		})
 	}

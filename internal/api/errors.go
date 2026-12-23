@@ -72,6 +72,12 @@ type APIError struct {
 	// DEVICE_POLLING_TOO_FAST, 503 SERVICE_UNAVAILABLE): the header is the
 	// contract there, and the body says nothing of it.
 	RetryAfter time.Duration `json:"-"`
+	// CurrentState carries the `current_state` extra of a lifecycle refusal
+	// about the agent's status (409 AGENT_NOT_PAUSED): the status the agent is
+	// in. The resume reads it to tell a start that already took effect
+	// (running) from one refused for an archive or a usage pause. Empty for
+	// every other error.
+	CurrentState string `json:"-"`
 }
 
 // ResponseInvalidError is an answer the control plane gave successfully but
@@ -159,6 +165,9 @@ func parseAPIError(resp *resty.Response) error {
 							}
 						}
 					}
+				}
+				if state, ok := v["current_state"].(string); ok {
+					apiErr.CurrentState = state
 				}
 				if list, ok := v["regions_in_use"].([]interface{}); ok {
 					for _, r := range list {
