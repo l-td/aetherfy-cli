@@ -122,6 +122,11 @@ const AgentStatusRunning = "running"
 const (
 	lifecycleRetryAttempts = 5
 	lifecycleRetryBaseWait = 2 * time.Second
+	// lifecycleMaxRetryAfter is the longest Retry-After the retry honours: the
+	// longest wait of the doubling schedule (16s), so no wait of a lifecycle
+	// verb is longer than the one the contended codes already take. A larger
+	// Retry-After waits this long.
+	lifecycleMaxRetryAfter = lifecycleRetryBaseWait << (lifecycleRetryAttempts - 2)
 )
 
 // lifecycleSleep is the retry's wait. A var only so a test can record the waits
@@ -183,6 +188,9 @@ type lifecycleRetry struct {
 	// request's effect is already in place: the call then succeeds. Never
 	// consulted on the first attempt, where the same answer is a refusal.
 	doneOnRetry func(*APIError) bool
+	// onWait, when set, is told before each wait: the attempt that follows it,
+	// of how many, and how long it waits.
+	onWait func(StartWait)
 }
 
 // postLifecycle issues an agent-lifecycle POST (stop/start/archive/restore)
@@ -213,7 +221,10 @@ func (c *Client) postLifecycle(path string, result interface{}, retry lifecycleR
 		}
 		wait := lifecycleRetryBaseWait << (attempt - 1)
 		if own && apiErr.RetryAfter > 0 {
-			wait = apiErr.RetryAfter
+			wait = min(apiErr.RetryAfter, lifecycleMaxRetryAfter)
+		}
+		if retry.onWait != nil {
+			retry.onWait(StartWait{Attempt: attempt + 1, Of: lifecycleRetryAttempts, Wait: wait})
 		}
 		lifecycleSleep(wait)
 	}
@@ -254,14 +265,16 @@ type StartAgentResult struct {
 // host -- is ACCEPTED (Resume), and `afy start --wait` follows the agent's
 // status, so the client's own timeout applies.
 //
-// A start answered 503 SERVICE_UNAVAILABLE is sent again (startOnlyRetryCodes).
-// When a re-sent start finds the agent running, the resume is done: the result
-// then says running, with no readiness, because no answer said what the
-// agent's code was doing.
-func (c *Client) StartAgent(idOrName string) (*StartAgentResult, error) {
+// A start answered 503 SERVICE_UNAVAILABLE is sent again (startOnlyRetryCodes),
+// and onWait, when given, is told before each wait of the retry so the command
+// can say why it pauses. When a re-sent start finds the agent running, the
+// resume is done: the result then says running, with no readiness, because no
+// answer said what the agent's code was doing.
+func (c *Client) StartAgent(idOrName string, onWait func(StartWait)) (*StartAgentResult, error) {
 	var result StartAgentResult
 	retry := lifecycleRetry{
-		also: startOnlyRetryCodes,
+		also:   startOnlyRetryCodes,
+		onWait: onWait,
 		doneOnRetry: func(e *APIError) bool {
 			if !resumeCompleted(e) {
 				return false
@@ -274,6 +287,14 @@ func (c *Client) StartAgent(idOrName string) (*StartAgentResult, error) {
 		return nil, err
 	}
 	return &result, nil
+}
+
+// StartWait is one wait of the start's retry: the attempt that follows it, of
+// how many attempts in all, and how long it waits first.
+type StartWait struct {
+	Attempt int
+	Of      int
+	Wait    time.Duration
 }
 
 // resumeCompleted reports whether a start's refusal says the agent is running:

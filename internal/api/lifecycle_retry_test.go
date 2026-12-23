@@ -126,7 +126,7 @@ func TestLifecycleDoesNotRetryStateAnswers(t *testing.T) {
 func TestEveryLifecycleVerbRetries(t *testing.T) {
 	verbs := map[string]func(*Client) error{
 		"stop":    func(c *Client) error { return c.StopAgent("a") },
-		"start":   func(c *Client) error { _, err := c.StartAgent("a"); return err },
+		"start":   func(c *Client) error { _, err := c.StartAgent("a", nil); return err },
 		"archive": func(c *Client) error { return c.ArchiveAgent("a") },
 		"restore": func(c *Client) error { return c.RestoreAgent("a") },
 	}
@@ -206,7 +206,7 @@ func TestStartRetriesServiceUnavailableAfterItsRetryAfter(t *testing.T) {
 	waits := withFastBackoff(t)
 	srv, hits := scriptServer(t, unavailable("5"), unavailable("5"), resumed)
 
-	result, err := NewClientWithURL(srv.URL, "afy_test_key").StartAgent("a")
+	result, err := NewClientWithURL(srv.URL, "afy_test_key").StartAgent("a", nil)
 	if err != nil {
 		t.Fatalf("start should have succeeded after two refusals that started nothing: %v", err)
 	}
@@ -226,7 +226,7 @@ func TestStartServiceUnavailableWithoutRetryAfterTakesTheDoublingWait(t *testing
 	waits := withFastBackoff(t)
 	srv, _ := scriptServer(t, unavailable(""), unavailable(""), resumed)
 
-	if _, err := NewClientWithURL(srv.URL, "afy_test_key").StartAgent("a"); err != nil {
+	if _, err := NewClientWithURL(srv.URL, "afy_test_key").StartAgent("a", nil); err != nil {
 		t.Fatalf("start: %v", err)
 	}
 	if want := []time.Duration{lifecycleRetryBaseWait, 2 * lifecycleRetryBaseWait}; fmt.Sprint(*waits) != fmt.Sprint(want) {
@@ -241,7 +241,7 @@ func TestContendedCodesKeepTheDoublingWait(t *testing.T) {
 	busy := answer{http.StatusServiceUnavailable, `{"detail":{"code":"RESOURCE_BUSY","message":"busy"}}`, "5"}
 	srv, _ := scriptServer(t, busy, busy, resumed)
 
-	if _, err := NewClientWithURL(srv.URL, "afy_test_key").StartAgent("a"); err != nil {
+	if _, err := NewClientWithURL(srv.URL, "afy_test_key").StartAgent("a", nil); err != nil {
 		t.Fatalf("start: %v", err)
 	}
 	if want := []time.Duration{lifecycleRetryBaseWait, 2 * lifecycleRetryBaseWait}; fmt.Sprint(*waits) != fmt.Sprint(want) {
@@ -253,7 +253,7 @@ func TestStartRetryOfServiceUnavailableIsBounded(t *testing.T) {
 	withFastBackoff(t)
 	srv, hits := scriptServer(t, unavailable("5"))
 
-	_, err := NewClientWithURL(srv.URL, "afy_test_key").StartAgent("a")
+	_, err := NewClientWithURL(srv.URL, "afy_test_key").StartAgent("a", nil)
 	if codeOf(err) != CodeServiceUnavailable {
 		t.Fatalf("err = %v; want the SERVICE_UNAVAILABLE refusal once attempts are exhausted", err)
 	}
@@ -298,7 +298,7 @@ func TestStartFailsFastOnOtherServerAnswers(t *testing.T) {
 		t.Run(a.body, func(t *testing.T) {
 			withFastBackoff(t)
 			srv, hits := scriptServer(t, a)
-			if _, err := NewClientWithURL(srv.URL, "afy_test_key").StartAgent("a"); err == nil {
+			if _, err := NewClientWithURL(srv.URL, "afy_test_key").StartAgent("a", nil); err == nil {
 				t.Fatal("expected an error")
 			}
 			if got := atomic.LoadInt32(hits); got != 1 {
@@ -313,7 +313,7 @@ func TestAReSentStartThatFindsTheAgentRunningSucceeds(t *testing.T) {
 	withFastBackoff(t)
 	srv, hits := scriptServer(t, unavailable("5"), notPaused(AgentStatusRunning))
 
-	result, err := NewClientWithURL(srv.URL, "afy_test_key").StartAgent("a")
+	result, err := NewClientWithURL(srv.URL, "afy_test_key").StartAgent("a", nil)
 	if err != nil {
 		t.Fatalf("a re-sent start answered AGENT_NOT_PAUSED (running) is the resume done, got %v", err)
 	}
@@ -331,7 +331,7 @@ func TestAgentNotPausedOnTheFirstStartIsARefusal(t *testing.T) {
 	withFastBackoff(t)
 	srv, hits := scriptServer(t, notPaused(AgentStatusRunning))
 
-	if _, err := NewClientWithURL(srv.URL, "afy_test_key").StartAgent("a"); codeOf(err) != codeAgentNotPaused {
+	if _, err := NewClientWithURL(srv.URL, "afy_test_key").StartAgent("a", nil); codeOf(err) != codeAgentNotPaused {
 		t.Fatalf("err = %v; want the AGENT_NOT_PAUSED refusal", err)
 	}
 	if got := atomic.LoadInt32(hits); got != 1 {
@@ -347,7 +347,7 @@ func TestAReSentStartRefusedForAnotherStateIsARefusal(t *testing.T) {
 			withFastBackoff(t)
 			srv, hits := scriptServer(t, unavailable("5"), notPaused(state))
 
-			_, err := NewClientWithURL(srv.URL, "afy_test_key").StartAgent("a")
+			_, err := NewClientWithURL(srv.URL, "afy_test_key").StartAgent("a", nil)
 			if codeOf(err) != codeAgentNotPaused {
 				t.Fatalf("err = %v; want the AGENT_NOT_PAUSED refusal (current_state %s)", err, state)
 			}
@@ -358,5 +358,64 @@ func TestAReSentStartRefusedForAnotherStateIsARefusal(t *testing.T) {
 				t.Errorf("server saw %d request(s); want 2", got)
 			}
 		})
+	}
+}
+
+// The longest Retry-After honoured is the longest wait the doubling schedule
+// takes: a larger one waits that long, never longer.
+func TestAStartRetryAfterAboveTheCapWaitsTheCap(t *testing.T) {
+	waits := withFastBackoff(t)
+	busy := answer{http.StatusConflict, `{"detail":{"code":"AGENT_OPERATION_IN_PROGRESS","message":"busy"}}`, ""}
+	// The doubling schedule, read from a start the row stays busy for: its
+	// last wait is the longest.
+	srv, _ := scriptServer(t, busy)
+	if _, err := NewClientWithURL(srv.URL, "afy_test_key").StartAgent("a", nil); err == nil {
+		t.Fatal("a row that stays busy should surface once attempts are exhausted")
+	}
+	schedule := append([]time.Duration(nil), (*waits)...)
+	longest := schedule[len(schedule)-1]
+
+	*waits = nil
+	srv2, _ := scriptServer(t, unavailable("3600"), resumed)
+	if _, err := NewClientWithURL(srv2.URL, "afy_test_key").StartAgent("a", nil); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	if want := []time.Duration{longest}; fmt.Sprint(*waits) != fmt.Sprint(want) {
+		t.Errorf("a Retry-After of 3600 s waited %v; want %v, the longest wait of the schedule %v",
+			*waits, want, schedule)
+	}
+}
+
+// A Retry-After under the cap is waited as given.
+func TestAStartRetryAfterUnderTheCapIsWaitedAsGiven(t *testing.T) {
+	waits := withFastBackoff(t)
+	srv, _ := scriptServer(t, unavailable("7"), resumed)
+	if _, err := NewClientWithURL(srv.URL, "afy_test_key").StartAgent("a", nil); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	if want := []time.Duration{7 * time.Second}; fmt.Sprint(*waits) != fmt.Sprint(want) {
+		t.Errorf("waits = %v; want %v", *waits, want)
+	}
+}
+
+// The start tells its caller before each wait (never after it), with the
+// attempt that follows, the number of attempts and the wait itself.
+func TestTheStartTellsEachWaitBeforeItWaits(t *testing.T) {
+	var events []string
+	orig := lifecycleSleep
+	lifecycleSleep = func(d time.Duration) { events = append(events, fmt.Sprintf("sleep %v", d)) }
+	t.Cleanup(func() { lifecycleSleep = orig })
+	busy := answer{http.StatusServiceUnavailable, `{"detail":{"code":"RESOURCE_BUSY","message":"busy"}}`, ""}
+	srv, _ := scriptServer(t, unavailable("5"), busy, resumed)
+
+	_, err := NewClientWithURL(srv.URL, "afy_test_key").StartAgent("a", func(w StartWait) {
+		events = append(events, fmt.Sprintf("told %d/%d %v", w.Attempt, w.Of, w.Wait))
+	})
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	want := []string{"told 2/5 5s", "sleep 5s", "told 3/5 4s", "sleep 4s"}
+	if fmt.Sprint(events) != fmt.Sprint(want) {
+		t.Errorf("events = %v; want %v", events, want)
 	}
 }

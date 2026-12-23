@@ -383,7 +383,11 @@ func runAgentsStart(cmd *cobra.Command, args []string) error {
 func startAgent(client *api.Client, idOrName string, wait bool) error {
 	sp := output.NewSpinner(fmt.Sprintf("Starting agent '%s'...", idOrName))
 	sp.Start()
-	result, err := client.StartAgent(idOrName)
+	result, err := client.StartAgent(idOrName, func(w api.StartWait) {
+		sp.Stop()
+		output.PrintNote("%s", startRetryLine(idOrName, w))
+		sp.Start()
+	})
 	sp.Stop()
 
 	if err != nil {
@@ -425,6 +429,14 @@ func startAgent(client *api.Client, idOrName string, wait bool) error {
 	}
 	printStartOutcome(idOrName, readiness)
 	return output.Result(map[string]interface{}{"agent": idOrName, "status": "started", "readiness": readiness})
+}
+
+// startRetryLine is the sentence `afy start` writes to stderr before each wait of
+// the start's retry, so a pause is never a silent one. The wait is whole
+// seconds: a Retry-After, or the retry's doubling wait.
+func startRetryLine(name string, w api.StartWait) string {
+	return fmt.Sprintf("Aetherfy could not start agent '%s' yet, and nothing was started; trying again in %ds (attempt %d of %d).",
+		name, int(w.Wait/time.Second), w.Attempt, w.Of)
 }
 
 // resumeCauses: the words for an accepted start that is not waiting on a stop,
