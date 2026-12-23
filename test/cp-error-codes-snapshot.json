@@ -6,7 +6,7 @@
     {
       "path": "shared/error_codes.py",
       "tier": "top-level",
-      "count": 180
+      "count": 184
     },
     {
       "path": "api/routes/regions.py",
@@ -176,6 +176,14 @@
       "tier": "top-level"
     },
     "AGENT_SPAWN_WORKERS_REQUIRED": {
+      "source": "shared/error_codes.py",
+      "tier": "top-level"
+    },
+    "AGENT_STARTING": {
+      "source": "shared/error_codes.py",
+      "tier": "top-level"
+    },
+    "AGENT_STARTUP_TIMED_OUT": {
       "source": "shared/error_codes.py",
       "tier": "top-level"
     },
@@ -527,6 +535,10 @@
       "source": "shared/error_codes.py",
       "tier": "top-level"
     },
+    "MACHINE_NOT_FOUND": {
+      "source": "shared/error_codes.py",
+      "tier": "top-level"
+    },
     "MEMORY_SIZE_UNSUPPORTED": {
       "source": "shared/error_codes.py",
       "tier": "top-level"
@@ -676,6 +688,10 @@
       "tier": "top-level"
     },
     "SOFT_CAP_EXCEEDED": {
+      "source": "shared/error_codes.py",
+      "tier": "top-level"
+    },
+    "STATE_PUSH_REFUSED": {
       "source": "shared/error_codes.py",
       "tier": "top-level"
     },

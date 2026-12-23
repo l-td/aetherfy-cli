@@ -3,7 +3,7 @@
   "generator": "scripts/cp-response-schemas-snapshot",
   "schemaVersion": 1,
   "source": {
-    "commit": "ec6aaf0b5e2cf3fccebff222bdfaf52bf64a5f18",
+    "commit": "fce7a3cdfad1ec92f087d16330a882956ab803b3",
     "branch": "HEAD"
   },
   "operations": {
@@ -2699,6 +2699,17 @@
     },
     "MachineStatusResponse": {
       "properties": {
+        "confirmed_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "health": {
           "anyOf": [
             {
@@ -2763,6 +2774,7 @@
         "run_id",
         "state",
         "source",
+        "confirmed_at",
         "health",
         "last_check",
         "instance_id"
