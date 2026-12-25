@@ -7,6 +7,12 @@ so an entry here is written for the version the owner tags next.
 
 ### Added
 
+- `afy deploy`, `afy redeploy` and `afy rollback` say whether a service's address answered after it went live: the
+  platform sends one request to the address through the edge, and the command waits for its result (a minute at most)
+  and prints `Reachable at <url>`, or `Not reachable from Aetherfy's check: <CODE> (<status>).` (or that nothing
+  answered, or that the check did not report). The exit status does not change: the release is live either way. With
+  `--json` the deployment carries `reachability`. Release this CLI after the control plane that reports it.
+
 - `afy messages list <run-id>` and `afy messages send <run-id> <body>`: a run's mailbox. `list` prints every
   message the run was sent, in order, read or not, with who sent it (the account, or another run of its tree) and
   whether the run has read it. `send` sends one: the body is JSON when it reads as JSON (`'{"approved": true}'`,
