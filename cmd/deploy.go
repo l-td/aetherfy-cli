@@ -391,6 +391,55 @@ func printAgentURL(client *api.Client, agentID string) string {
 	return agent.URL
 }
 
+// The wait for the check's result, a variable only so a test can take the wait out (the control in
+// deploy_reachability_test.go); nothing else assigns it.
+var reachabilityWaiter = awaitReachability
+
+// awaitReachability re-reads a live deployment until its reachability check has reported, bounded by reachabilityWait and
+// two re-reads beyond it. A release with no check (a task, a release that went live paused, a server without the check)
+// returns at once. Fail-soft: a read that fails is tried again until the wait runs out, and the release is live either way.
+func awaitReachability(client *api.Client, deployment *api.Deployment, pollInterval time.Duration) *api.Deployment {
+	if deployment.Reachability == nil || deployment.Reachability.State != "pending" {
+		return deployment
+	}
+	deadline := time.Now().Add(reachabilityWait + 2*pollInterval)
+	for time.Now().Before(deadline) {
+		time.Sleep(pollInterval)
+		read, err := client.GetDeployment(deployment.ID)
+		if err != nil {
+			continue
+		}
+		deployment = read
+		if deployment.Reachability == nil || deployment.Reachability.State != "pending" {
+			return deployment
+		}
+	}
+	return deployment
+}
+
+// printReachability says what the platform's check of the address found, after the URL. Nothing for a release with no
+// check. An observation: the release is live whatever it says, and the command's exit status does not depend on it.
+func printReachability(r *api.Reachability, url string) {
+	if r == nil {
+		return
+	}
+	switch r.State {
+	case "reachable":
+		output.PrintSuccess("Reachable at %s", url)
+	case "unreachable":
+		switch {
+		case r.Code != nil && r.Status != nil:
+			output.PrintWarning("Not reachable from Aetherfy's check: %s (%d).", *r.Code, *r.Status)
+		case r.Status != nil:
+			output.PrintWarning("Not reachable from Aetherfy's check: HTTP %d.", *r.Status)
+		default:
+			output.PrintWarning("Not reachable from Aetherfy's check: no answer within %s.", cpReachabilityProbeTimeout)
+		}
+	case "pending", "not_reported":
+		output.PrintWarning("Aetherfy's check of the address did not report. Check it with 'afy deployments'.")
+	}
+}
+
 // printBuildFailureDetail prints the build output a failed deployment failed on.
 //
 // SILENT WHEN THERE IS NOTHING, and that is not the same as printing an empty
@@ -532,6 +581,24 @@ const (
 	deploymentWatchSlack = 5 * time.Minute
 )
 
+// THE CONTROL PLANE'S REACHABILITY CHECK (aetherfy-control-plane shared/reachability_probe.py), mirrored here and pinned to
+// the constants it mirrors by TestTheReachabilityWaitCoversTheControlPlanesCheck (live against the sibling checkout): after
+// a service's release goes live, one request to its address through the edge, at most cpReachabilityProbeAttempts tries of
+// cpReachabilityProbeTimeout each, with at most cpReachabilityRetryAfterCap between two.
+const (
+	// REACHABILITY_PROBE_ATTEMPTS
+	cpReachabilityProbeAttempts = 3
+	// REACHABILITY_PROBE_TIMEOUT_SECONDS
+	cpReachabilityProbeTimeout = 10 * time.Second
+	// REACHABILITY_RETRY_AFTER_CAP_SECONDS
+	cpReachabilityRetryAfterCap = 10 * time.Second
+)
+
+// The longest the check takes (the control plane's REACHABILITY_PROBE_MAX_SECONDS, from the same parts), plus two re-reads:
+// past it the server reports the check as not_reported, and the wait ends either way.
+const reachabilityWait = cpReachabilityProbeAttempts*cpReachabilityProbeTimeout +
+	(cpReachabilityProbeAttempts-1)*cpReachabilityRetryAfterCap
+
 // How often a command waiting on a deployment re-reads it, and how long it
 // waits in all before giving up: every stage the control plane may spend, and
 // the part it does not bound.
@@ -599,6 +666,8 @@ func watchDeployment(client *api.Client, agentID, deploymentID string, pollInter
 					output.PrintSuccess("Deployment completed!")
 				}
 				url := printAgentURL(client, agentID)
+				deployment = reachabilityWaiter(client, deployment, pollInterval)
+				printReachability(deployment.Reachability, url)
 				return output.Result(map[string]interface{}{"agent_id": agentID, "deployment": deployment, "url": url})
 			case "superseded", "rolled_back":
 				// TERMINAL, NOT IN PROGRESS. A newer release of this agent went

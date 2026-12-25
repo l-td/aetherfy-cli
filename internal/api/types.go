@@ -144,6 +144,16 @@ type RetryState struct {
 	NextAttemptAt time.Time `json:"next_attempt_at"`
 }
 
+// Reachability is what the platform's one request to a service's address answered after its release went live (server
+// DeploymentReachability). State is pending, reachable, unreachable, not_applicable or not_reported; Code and Status say
+// what answered when the address did not serve (both nil when nothing answered at all). No omitempty: `--json` says null.
+type Reachability struct {
+	State     string     `json:"state"`
+	Code      *string    `json:"code"`
+	Status    *int       `json:"status"`
+	CheckedAt *time.Time `json:"checked_at"`
+}
+
 // AgentCreateRequest is the request body for creating an agent
 type AgentCreateRequest struct {
 	Name        string `json:"name"`
@@ -204,9 +214,12 @@ type Deployment struct {
 	// missing lockfile and a step that ran out of memory, so on its own it
 	// cannot tell a customer whether the problem was even theirs. Empty unless
 	// the deployment failed in the build stage.
-	BuildFailureDetail string     `json:"build_failure_detail,omitempty"`
-	CreatedAt          time.Time  `json:"created_at"`
-	DeployedAt         *time.Time `json:"deployed_at,omitempty"`
+	BuildFailureDetail string `json:"build_failure_detail,omitempty"`
+	// THE REACHABILITY CHECK of a service's release (server DeploymentResponse.reachability): null on a run, on a release
+	// not yet live and on one from before the check. No omitempty: `--json` says null.
+	Reachability *Reachability `json:"reachability"`
+	CreatedAt    time.Time     `json:"created_at"`
+	DeployedAt   *time.Time    `json:"deployed_at,omitempty"`
 	// Set by the cancel route. For QUEUED the route returns state="failed"
 	// and CancellationRequested=true (synchronous path). For
 	// BUILDING/DEPLOYING the route returns the current in-flight state

@@ -38,6 +38,22 @@ var (
 	HealthGate = Budget{Name: "DEPLOY_HEALTH_GATE_TIMEOUT_SECONDS", Path: "workers/deploy_worker.py"}
 )
 
+// The parts of the reachability check `afy deploy` waits for after a service goes live.
+var (
+	ReachabilityAttempts      = Budget{Name: "REACHABILITY_PROBE_ATTEMPTS", Path: "shared/reachability_probe.py"}
+	ReachabilityTimeout       = Budget{Name: "REACHABILITY_PROBE_TIMEOUT_SECONDS", Path: "shared/reachability_probe.py"}
+	ReachabilityRetryAfterCap = Budget{Name: "REACHABILITY_RETRY_AFTER_CAP_SECONDS", Path: "shared/reachability_probe.py"}
+)
+
+// ReadCount returns a count (a number of attempts, not seconds) by the same rule as Read.
+func ReadCount(cpRoot string, b Budget) (int, error) {
+	d, err := Read(cpRoot, b)
+	if err != nil {
+		return 0, err
+	}
+	return int(d / time.Second), nil
+}
+
 // Read returns the budget's value from cpRoot. Module level only (column 0), an
 // integer literal, an optional trailing comment. Anything else -- the constant
 // missing, assigned twice, or not a plain number -- is an error, never zero:

@@ -323,9 +323,10 @@ var classified = map[string]map[string]string{
 	"Rollback":         {"rollbackAgent": prints},
 	"CancelDeployment": {"runAgentsCancel": prints},
 	"GetDeployment": {
-		"watchDeployment": "poll: the release's warnings were printed when it was accepted",
-		"cancelAgentRun":  "reads a RUN to learn whose it is, which carries no warnings (a run is not a release)",
-		"followRun":       "reads a RUN, which carries no warnings (a run is not a release)",
+		"watchDeployment":   "poll: the release's warnings were printed when it was accepted",
+		"awaitReachability": "poll: re-reads the live release until its reachability check reports; its warnings were printed when it was accepted",
+		"cancelAgentRun":    "reads a RUN to learn whose it is, which carries no warnings (a run is not a release)",
+		"followRun":         "reads a RUN, which carries no warnings (a run is not a release)",
 	},
 	"ListDeployments": {
 		"runAgentsCancel":        prints,

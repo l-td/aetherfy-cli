@@ -195,6 +195,15 @@ var notControlPlaneCodes = map[string]string{
 	// the CLI compares with its own copies; neither is ever sent as a code.
 	"BUILD_TIMEOUT_SECONDS":              "cpbudgets: orchestrator/fly_builder.py's build budget, not an error code",
 	"DEPLOY_HEALTH_GATE_TIMEOUT_SECONDS": "cpbudgets: workers/deploy_worker.py's health-gate budget, not an error code",
+	// And the parts of the reachability check `afy deploy` waits for (shared/reachability_probe.py): a count and two
+	// bounds in seconds the CLI compares with its own copies.
+	"REACHABILITY_PROBE_ATTEMPTS":          "cpbudgets: shared/reachability_probe.py's attempt count, not an error code",
+	"REACHABILITY_PROBE_TIMEOUT_SECONDS":   "cpbudgets: shared/reachability_probe.py's per-attempt bound, not an error code",
+	"REACHABILITY_RETRY_AFTER_CAP_SECONDS": "cpbudgets: shared/reachability_probe.py's retry wait cap, not an error code",
+
+	// The EDGE's code a reachability check records when the address answered it (aetherfy-edge src/index.js): the
+	// control plane stores it in a deployment's `reachability.code` and raises it nowhere, so its registry does not list it.
+	"AGENT_NOT_REACHABLE": "the edge's code, carried in a deployment's reachability, never raised by the control plane",
 }
 
 func loadSnapshot(t *testing.T) *cperrors.Snapshot {
