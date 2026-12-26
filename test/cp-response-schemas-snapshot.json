@@ -3,7 +3,7 @@
   "generator": "scripts/cp-response-schemas-snapshot",
   "schemaVersion": 1,
   "source": {
-    "commit": "fce7a3cdfad1ec92f087d16330a882956ab803b3",
+    "commit": "1954d5030db9c7dde637f48c883c942c60ccc5fb",
     "branch": "HEAD"
   },
   "operations": {
@@ -993,7 +993,6 @@
         "stopped",
         "paused",
         "usage_paused",
-        "suspended",
         "archiving",
         "archived",
         "deleting",
@@ -1578,6 +1577,55 @@
       ],
       "type": "object"
     },
+    "DeploymentReachability": {
+      "properties": {
+        "checked_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "code": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state": {
+          "enum": [
+            "pending",
+            "reachable",
+            "unreachable",
+            "not_applicable",
+            "not_reported"
+          ],
+          "type": "string"
+        },
+        "status": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "state"
+      ],
+      "type": "object"
+    },
     "DeploymentResponse": {
       "properties": {
         "admitted_at": {
@@ -1721,6 +1769,16 @@
           "anyOf": [
             {
               "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reachability": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/DeploymentReachability"
             },
             {
               "type": "null"
