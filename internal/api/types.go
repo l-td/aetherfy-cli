@@ -291,6 +291,9 @@ type DeployResponse struct {
 	// Warnings: what the server says to know about this release (server DeploymentResponse.warnings).
 	// The request succeeded; the CLI prints each message (printWarnings) and `--json` carries them.
 	Warnings []Warning `json:"warnings"`
+	// Reachability: the platform's check of the address once the release is live (server DeploymentResponse.reachability).
+	// A 202 answers before the release is live, so it reads null or pending here; `afy deploy` re-reads the deployment for it.
+	Reachability *Reachability `json:"reachability"`
 }
 
 // Warning is one entry of `warnings` on an agent or a release (server AgentWarning). It is never an
@@ -317,6 +320,8 @@ type RollbackResponse struct {
 	RollbackNotice string `json:"rollback_notice,omitempty"`
 	// Warnings: what the server says to know about this release (server DeploymentResponse.warnings).
 	Warnings []Warning `json:"warnings"`
+	// Reachability: the platform's check of the address once the release is live (server DeploymentResponse.reachability).
+	Reachability *Reachability `json:"reachability"`
 }
 
 // Secret represents a secret (without the value)
