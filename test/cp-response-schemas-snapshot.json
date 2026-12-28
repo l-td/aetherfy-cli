@@ -3,8 +3,8 @@
   "generator": "scripts/cp-response-schemas-snapshot",
   "schemaVersion": 1,
   "source": {
-    "commit": "1954d5030db9c7dde637f48c883c942c60ccc5fb",
-    "branch": "HEAD"
+    "commit": "1a455921fc6571b5b2b334d38b6c662021782cd7",
+    "branch": "main"
   },
   "operations": {
     "DELETE /api/v1/agents/{agent_id_or_name} 202": {
@@ -2824,6 +2824,9 @@
         },
         "state": {
           "type": "string"
+        },
+        "state_version": {
+          "type": "integer"
         }
       },
       "required": [
@@ -2833,6 +2836,7 @@
         "state",
         "source",
         "confirmed_at",
+        "state_version",
         "health",
         "last_check",
         "instance_id"
